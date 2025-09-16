@@ -1,7 +1,7 @@
-"""bysex – General‑purpose Python→TypeScript generator.
+"""bisex -- General-purpose Python->TypeScript generator.
 
 Public surface:
-  - TsGen: main façade to collect static types and exposed function signatures
+  - TsGen: main facade to collect static types and exposed function signatures
            and emit a single .ts file.
 """
 

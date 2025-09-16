@@ -1,12 +1,22 @@
 import unittest
 import tempfile
 from pathlib import Path
-
-from bisex import TsGen
 import ast
 
+from bisex import TsGen
 
-PY_SRC = """
+
+def _generate_ts(src: str) -> str:
+    with tempfile.TemporaryDirectory() as td:
+        src_path = Path(td) / "types.py"
+        src_path.write_text(src, encoding="utf-8")
+        gen = TsGen(py_types=[src_path], out_ts=Path(td) / "out.ts")
+        return gen.produce_ts()
+
+
+class TestTsGen(unittest.TestCase):
+    def test_static_types_generation(self):
+        src = """
 from dataclasses import dataclass
 from enum import Enum
 from typing import List, Dict, Optional, Union, TypedDict
@@ -25,9 +35,8 @@ class Kind(Enum):
     B = 2
     C = 1 + 1
 
-# Python 3.12+ syntax (optional)
 try:
-    from typing import TypeAlias  # noqa: F401
+    from typing import TypeAlias
     type MyId = int | str
 except Exception:
     pass
@@ -37,55 +46,66 @@ class UInfo(TypedDict):
     label: str
 """
 
+        ts = _generate_ts(src)
+        self.assertIn("export interface User {", ts)
+        self.assertIn("name: string;", ts)
+        self.assertIn("age: number;", ts)
+        self.assertIn("tags: (string)[];", ts)
+        self.assertIn("meta: Record<string, number>;", ts)
+        self.assertIn("nickname: string | null;", ts)
+        self.assertIn("rating: number;", ts)
 
-class TestTsGen(unittest.TestCase):
-    def test_static_types_generation(self):
-        with tempfile.TemporaryDirectory() as td:
-            src = Path(td) / "types.py"
-            out = Path(td) / "out.ts"
-            src.write_text(PY_SRC, encoding="utf-8")
+        self.assertIn("export enum Kind {", ts)
+        self.assertIn('A = "a"', ts)
+        self.assertIn("B = 2", ts)
+        self.assertIn('C = "C"', ts)
 
-            gen = TsGen(py_types=[src], out_ts=out)
-            ts = gen.produce_ts()
+        if hasattr(ast, "TypeAlias"):
+            self.assertIn("export type MyId = number | string;", ts)
 
-            # Interface
-            self.assertIn("export interface User {", ts)
-            self.assertIn("name: string;", ts)
-            self.assertIn("age: number;", ts)
-            self.assertIn("tags: (string)[];", ts)
-            self.assertIn("meta: Record<string, number>;", ts)
-            self.assertIn("nickname: string | null;", ts)
-            self.assertIn("rating: number | number;", ts)  # int | float → number | number
+        self.assertIn("export interface UInfo {", ts)
+        self.assertIn("id: number;", ts)
+        self.assertIn("label: string;", ts)
 
-            # Enum
-            self.assertIn("export enum Kind {", ts)
-            self.assertIn('A = "a"', ts)
-            self.assertIn("B = 2", ts)
-            # Non-literal becomes its name as string
-            self.assertIn('C = "C"', ts)
+    def test_callable_aliases(self):
+        src = """
+from typing import Callable
 
-            # TypeAlias (only on 3.12+) – gate by ast support
-            if hasattr(ast, "TypeAlias"):
-                self.assertIn("export type MyId = number | string;", ts)
+type Fn = Callable[[str], Callable[[int], str]]
+"""
 
-            # TypedDict → interface
-            self.assertIn("export interface UInfo {", ts)
-            self.assertIn("id: number;", ts)
-            self.assertIn("label: string;", ts)
+        ts = _generate_ts(src)
+        self.assertIn("export type Fn = (a1: string) => (a1: number) => string;", ts)
+
+    def test_special_collections_aliases(self):
+        src = """
+from typing import Deque, DefaultDict, Counter, Awaitable
+
+Items = Deque[int]
+Scores = DefaultDict[str, float]
+Counts = Counter[str]
+Task = Awaitable[int]
+"""
+
+        ts = _generate_ts(src)
+        self.assertIn("export type Items = (number)[];", ts)
+        self.assertIn("export type Scores = Record<string, number>;", ts)
+        self.assertIn("export type Counts = Record<string, number>;", ts)
+        self.assertIn("export type Task = Promise<number>;", ts)
 
     def test_interface_generation(self):
         gen = TsGen(py_types=[], out_ts=Path("dummy"))
 
         @gen.interface("API")
-        def ping(name: str) -> None:  # noqa: ANN001
+        def ping(name: str) -> None:
             ...
 
         @gen.interface("API")
-        def add(a: int, b: int) -> int:  # noqa: ANN001
+        def add(a: int, b: int) -> int:
             ...
 
         @gen.interface("API")
-        def maybe(x: str | None) -> str | None:  # noqa: ANN001
+        def maybe(x: str | None) -> str | None:
             ...
 
         ts = gen.produce_ts()
@@ -98,52 +118,52 @@ class TestTsGen(unittest.TestCase):
         gen = TsGen(py_types=[], out_ts=Path("dummy"), return_wrapper="() => Promise<{ret}>")
 
         @gen.interface("Svc")
-        def hello(x: str) -> None:  # noqa: ANN001
+        def hello(x: str) -> None:
             ...
 
         ts = gen.produce_ts()
         self.assertIn("export interface Svc {", ts)
         self.assertIn("hello: (x: string) => () => Promise<null>;", ts)
 
-    def test_annotation_coverage(self):
-        from typing import Callable, Literal, Annotated, Mapping, MutableMapping, Sequence, Iterable, Type, Dict
+    def test_annotation_coverage_interfaces(self):
+        from typing import Callable, Literal, Annotated, Mapping, MutableMapping, Sequence, Type
 
         gen = TsGen(py_types=[], out_ts=Path("dummy"))
 
         @gen.interface("More")
-        def f_list(a: list[int]) -> list[str]:  # noqa: ANN001
+        def f_list(a: list[int]) -> list[str]:
             ...
 
         @gen.interface("More")
-        def f_seq(a: Sequence[str]) -> Sequence[int]:  # noqa: ANN001
+        def f_seq(a: Sequence[str]) -> Sequence[int]:
             ...
 
         @gen.interface("More")
-        def f_map(m: dict[str, float]) -> Dict[str, float]:  # noqa: ANN001
+        def f_map(m: dict[str, float]) -> Mapping[str, float]:
             ...
 
         @gen.interface("More")
-        def f_mapping(m: Mapping[str, int]) -> MutableMapping[str, int]:  # noqa: ANN001
+        def f_mapping(m: Mapping[str, int]) -> MutableMapping[str, int]:
             ...
 
         @gen.interface("More")
-        def f_set(s: set[int]) -> set[int]:  # noqa: ANN001
+        def f_set(s: set[int]) -> set[int]:
             ...
 
         @gen.interface("More")
-        def f_call(cb: Callable[[int, str], bool]) -> None:  # noqa: ANN001
+        def f_call(cb: Callable[[int, str], bool]) -> None:
             ...
 
         @gen.interface("More")
-        def f_ann(x: Annotated[int, "meta"]) -> Annotated[str, "m"]:  # noqa: ANN001
+        def f_ann(x: Annotated[int, "meta"]) -> Annotated[str, "m"]:
             ...
 
         @gen.interface("More")
-        def f_lit(x: Literal['a', 1, True]) -> Literal['b']:  # noqa: ANN001
+        def f_lit(x: Literal['a', 1, True]) -> Literal['b']:
             ...
 
         @gen.interface("More")
-        def f_type(t: Type[str]) -> Type[int]:  # noqa: ANN001
+        def f_type(t: Type[str]) -> Type[int]:
             ...
 
         ts = gen.produce_ts()
@@ -159,66 +179,70 @@ class TestTsGen(unittest.TestCase):
         self.assertIn("f_type: (t: new (...args: any[]) => string) => new (...args: any[]) => number;", ts)
 
     def test_type_alias_variants(self):
-        with tempfile.TemporaryDirectory() as td:
-            src = Path(td) / "types.py"
-            out = Path(td) / "out.ts"
-            src.write_text(
-                """
+        src = """
 from typing import Optional, TypeAlias
 
-# Simple assignment alias
 MyNum = int
-
-# Annotated TypeAlias form
 UserId: TypeAlias = str
-
-# More complex type expression
 MaybeStr: TypeAlias = Optional[str]
-
-# Non-alias assignments should be ignored
 VERSION = "1.0.0"
 FLAGS = 3
-""",
-                encoding="utf-8",
-            )
+"""
 
-            gen = TsGen(py_types=[src], out_ts=out)
-            ts = gen.produce_ts()
+        ts = _generate_ts(src)
+        self.assertIn("export type MyNum = number;", ts)
+        self.assertIn("export type UserId = string;", ts)
+        self.assertIn("export type MaybeStr = string | null;", ts)
+        self.assertNotIn("export type VERSION", ts)
+        self.assertNotIn("export type FLAGS", ts)
 
-            # Aliases
-            self.assertIn("export type MyNum = number;", ts)
-            self.assertIn("export type UserId = string;", ts)
-            self.assertIn("export type MaybeStr = string | null;", ts)
+    def test_forward_reference_and_tuple_variadic(self):
+        src = """
+from dataclasses import dataclass
 
-            # Non-alias constants are not converted
-            self.assertNotIn("export type VERSION", ts)
-            self.assertNotIn("export type FLAGS", ts)
+@dataclass
+class Node:
+    label: str
+    child: "Node"
+
+@dataclass
+class Bag:
+    items: tuple[int, ...]
+"""
+
+        ts = _generate_ts(src)
+        self.assertIn("export interface Node {", ts)
+        self.assertIn("child: Node;", ts)
+        self.assertIn("items: (number)[];", ts)
+
+    def test_interface_missing_annotations_default_to_any(self):
+        gen = TsGen(py_types=[], out_ts=Path("dummy"))
+
+        @gen.interface("Fallback")
+        def broken(arg, ok: int):
+            ...
+
+        ts = gen.produce_ts()
+        self.assertIn("export interface Fallback {", ts)
+        self.assertIn("arg: any", ts)
 
     def test_enum_negative_and_float(self):
-        with tempfile.TemporaryDirectory() as td:
-            src = Path(td) / "types.py"
-            out = Path(td) / "out.ts"
-            src.write_text(
-                """
+        src = """
 from enum import Enum
 
 class K(Enum):
     NEG = -1
     PI = 3.14
     NAME = "n"
-    SUM = 1 + 2  # not a literal; becomes name string
-""",
-                encoding="utf-8",
-            )
+    SUM = 1 + 2
+"""
 
-            gen = TsGen(py_types=[src], out_ts=out)
-            ts = gen.produce_ts()
-
-            self.assertIn("export enum K {", ts)
-            self.assertIn("NEG = -1", ts)
-            self.assertIn("PI = 3.14", ts)
-            self.assertIn('NAME = "n"', ts)
-            self.assertIn('SUM = "SUM"', ts)
+        ts = _generate_ts(src)
+        self.assertIn("export enum K {", ts)
+        self.assertIn("NEG = -1", ts)
+        self.assertIn("PI = 3.14", ts)
+        self.assertIn('NAME = "n"', ts)
+        self.assertIn('SUM = "SUM"', ts)
 
 
 if __name__ == "__main__":
